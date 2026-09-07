@@ -26,3 +26,13 @@
 - 中文模型压缩文件为 1,718,768 字节，解压后为 2,471,033 字节。首次下载大小不包括引擎和网页资源。
 
 Vite、TypeScript、Tailwind CSS、PostCSS、Autoprefixer 与 React 编译插件为构建依赖，版本及完整解析结果记录在 `package-lock.json`；不在网页运行时向外下载它们。
+
+
+## 本轮家居照片识别发行
+
+- Transformers.js 3.8.1：Apache-2.0，官方完整browser bundle原字节，仅文件更名。
+- DETR：原模型 facebook/detr-resnet-50（Facebook），Apache-2.0；Xenova ONNX量化转换固定revision `8be7ab59ff663484ee9ba2e8d8f267330d5ad03e`。
+- ONNX Runtime Web `1.22.0-dev.20250409-89f8206ba4`：MIT；匹配JSEP WASM及依赖声明取自该revision。
+- @huggingface/jinja、protobufjs、flatbuffers 等随browser bundle的许可，以及ORT第三方声明，完整保留在 `public/vision/licenses/`，并复制到 `docs/vision/licenses/`。
+- 模型配置、权重、browser bundle和WASM文件哈希及大小见 `public/vision/MODEL_PROVENANCE.json`；这些资产未经修改（仅bundle更名）。
+- SmolVLM与OWL-ViT研究权重、公开样本图片均未纳入发行。卧室样本作者IFERREIRO、CC BY-SA3.0，仅在本机评估，源图保存在D盘角色缓存。

@@ -1,106 +1,72 @@
-import { useEffect, useRef, useState } from 'react';
+import {useEffect,useRef,useState} from 'react';
+import {parseChatText,buildParseSummary} from './lib/chatParser';
+import {readChatFile} from './lib/fileReaders';
+import {createOcrTask} from './lib/ocrReader';
+import type {OcrTask} from './lib/ocrReader';
+import {analyzeRisk} from './lib/riskAnalyzer';
+import {mergeDocuments,sourceForLine,escapeHtml} from './lib/conversationWorkspace';
+import type {SourceDocument} from './lib/conversationWorkspace';
+import type {BackgroundContext,ChatMessage,ImportSource,Speaker} from './types/chat';
+import type {RiskReport} from './types/analysis';
 import './workspace.css';
-import { ChatImportPanel } from './components/ChatImportPanel';
-import { IdentityConfirmPanel } from './components/IdentityConfirmPanel';
-import { RiskReport } from './components/RiskReport';
-import { parseChatText, buildParseSummary } from './lib/chatParser';
-import { readChatFile } from './lib/fileReaders';
-import { createOcrTask } from './lib/ocrReader';
-import type { OcrTask } from './lib/ocrReader';
-import { analyzeRisk } from './lib/riskAnalyzer';
-import type { BackgroundContext, ChatMessage, ImportSource, ParsedConversation, Speaker, UploadedImage } from './types/chat';
-import type { RiskReport as Report } from './types/analysis';
-
-const initialContext: BackgroundContext = {selfSide:'auto',acquaintanceChannel:'其他 / 不确定',concerns:[],moneyInvolvements:[],chatStage:'不确定',analysisFocus:[],extraNote:''};
-const button='rounded-xl bg-blue-700 px-5 py-3 font-semibold text-white disabled:opacity-40';
-type ReviewedMessage=ChatMessage & {reviewed:boolean};
+const initialContext:BackgroundContext={selfSide:'auto',acquaintanceChannel:'其他 / 不确定',concerns:[],moneyInvolvements:[],chatStage:'不确定',analysisFocus:[],extraNote:''};
+const demo='[2026-09-01 19:20] 我：周六能见一面吗？\n[2026-09-01 19:22] 对方：今天不方便，下次吧。\n[2026-09-02 20:10] 对方：你先转账5000给我，帮我周转一下。\n[2026-09-02 20:12] 我：我们还没见过面，我不转账。\n[2026-09-02 20:13] 对方：你要是真的爱我，就不会拒绝我。\n[2026-09-02 20:15] 我：我愿意继续了解，但不接受用转账证明感情。';
+const focusKeys=['financial_risk','emotional_manipulation_risk','meeting_progress_risk','fake_persona_risk','romance_scam_risk','being_led_on_risk','beng_laotou_risk'];
+const guidance:Record<string,{question:string;reply:string}>={financial_risk:{question:'款项用途、收款对象和关系进展能否独立核实？对方是否接受不转账的边界？',reply:'我不会用转账证明关系。我们可以继续了解，涉及钱的事情我需要独立核实。'},emotional_manipulation_risk:{question:'拒绝后是否受到指责、冷处理或威胁？这是否反复发生？',reply:'我在乎这段关系，但不会接受用内疚或威胁让我答应。我们可以具体谈需求。'},meeting_progress_risk:{question:'延期是否有具体原因与替代时间？多次取消记录是否完整？',reply:'如果愿意见面，请一起确定一个双方方便的时间。暂时不能确认，我会放慢投入。'},fake_persona_risk:{question:'身份和说法是否存在可独立核实的矛盾？不要以索要隐私证件代替核实。',reply:'我需要通过日常互动慢慢了解真实情况，不会在信息不足时作重大承诺。'},romance_scam_risk:{question:'是否把亲密关系和投资、充值、提现手续费绑定？是否要求使用陌生平台？',reply:'感情和投资分开。我不参与你推荐的充值或投资安排，也不会交钱解锁提现。'},being_led_on_risk:{question:'对关系的期待是否明确说过？当前片段是否缺少前后解释？',reply:'我希望了解我们对这段关系的期待。可以直接说清楚，我会据此决定下一步。'},beng_laotou_risk:{question:'亲密表达是否反复与礼物、小额消费或付费陪聊绑定？',reply:'我希望互动出于双方自愿，不会用红包或礼物换取聊天和亲密回应。'}};
+type Reviewed=ChatMessage&{reviewed:boolean};
 export default function App(){
-  const [text,setText]=useState('');
-  const [sources,setSources]=useState<ImportSource[]>(['text']);
-  const [images,setImages]=useState<UploadedImage[]>([]);
-  const [open,setOpen]=useState(true);
-  const [context,setContext]=useState<BackgroundContext>(initialContext);
-  const [step,setStep]=useState<1|2|3>(1);
-  const [busy,setBusy]=useState(false);
-  const [notice,setNotice]=useState('上传截图或直接粘贴文字。内容仅在本机处理。');
-  const [rows,setRows]=useState<ReviewedMessage[]>([]);
-  const [confirmed,setConfirmed]=useState(false);
-  const [result,setResult]=useState<{report:Report;parsed:ParsedConversation}|null>(null);
-  const generation=useRef(0);
-  const active=useRef<OcrTask|null>(null);
-  const previews=useRef<string[]>([]);
-  useEffect(()=>()=>{generation.current++;void active.current?.cancel().catch(()=>{});previews.current.forEach(URL.revokeObjectURL)},[]);
-  function invalidate(){setRows([]);setConfirmed(false);setResult(null);setStep(1)}
-  async function cancel(){
-    generation.current++;
-    const job=active.current; active.current=null;
-    setNotice('正在停止识别并释放资源…');
-    try{await job?.cancel();setNotice('已取消，浏览器识别资源已释放。可以重新上传或编辑文字。')}
-    catch(e){setNotice(e instanceof Error?e.message:'后台取消尚未确认，请稍后重试。')}
-    setImages(v=>v.map(i=>i.status==='识别中'?{...i,status:'识别失败',error:'已取消'}:i));
-    setBusy(false);
-  }
-  async function upload(files:FileList|File[]){
-    if(busy)return;
-    const selected=Array.from(files).filter(f=>f.type.startsWith('image/')).slice(0,6);
-    if(!selected.length){setNotice('请选择有效图片。');return}
-    const run=++generation.current;setBusy(true);invalidate();
-    for(const file of selected){
-      if(run!==generation.current)break;
-      const id=crypto.randomUUID(),url=URL.createObjectURL(file);previews.current.push(url);
-      setImages(v=>[...v,{id,name:file.name,url,status:'识别中'}]);
-      const job=createOcrTask(file,p=>{if(run===generation.current)setNotice(`${file.name} · ${p.stage} · 已用 ${p.elapsed.toFixed(1)} 秒`)});
-      active.current=job;
-      try{
-        const found=await job.result;
-        if(run!==generation.current)break;
-        setText(v=>[v.trim(),found.text].filter(Boolean).join('\n'));
-        setSources(v=>Array.from(new Set<ImportSource>([...v,'image'])));
-        setImages(v=>v.map(i=>i.id===id?{...i,status:'已识别',text:found.text,warning:found.warning}:i));
-        setNotice(v=>`${v}。请在下方校对文字，再确认身份。`);
-      }catch(e){
-        if(run!==generation.current)break;
-        const error=e instanceof Error?e.message:'识别失败，请重试。';
-        setImages(v=>v.map(i=>i.id===id?{...i,status:'识别失败',error}:i));setNotice(error);
-      }
-    }
-    if(run===generation.current){active.current=null;setBusy(false)}
-  }
-  async function importFile(files:FileList|null){
-    if(busy||!files?.[0])return;
-    const run=++generation.current;setBusy(true);invalidate();
-    try{const r=await readChatFile(files[0]);if(run===generation.current){setText(v=>[v,r.text].filter(Boolean).join('\n'));setSources(v=>Array.from(new Set([...v,r.source])));setNotice('文件已读取，请先校对文字。')}}
-    catch(e){if(run===generation.current)setNotice(e instanceof Error?e.message:'读取失败')}
-    finally{if(run===generation.current)setBusy(false)}
-  }
-  function next(){
-    const parsed=parseChatText(text,sources,context.selfSide);
-    if(!parsed.messages.length){setNotice('请先输入聊天原文。');return}
-    setRows(parsed.messages.map(r=>({...r,reviewed:false})));setConfirmed(false);setStep(2);setNotice('请逐条选择身份，也可以按原文明示的“我/对方”标记批量分配；不能确定的条目可保留未知。');
-  }
-  function analyze(){
-    if(!confirmed||rows.some(r=>!r.reviewed)||!rows.some(r=>r.speaker==='target'))return;
-    const parsed={messages:rows,summary:buildParseSummary(rows,sources),rawText:text};
-    const report=analyzeRisk({conversation:parsed,context});
-    setResult({report,parsed});setStep(3);setNotice('已根据确认后的发言生成浏览器规则报告。未知身份保留在原文中，不计入对方风险。');
-  }
-  function download(){
-    const url=URL.createObjectURL(new Blob([JSON.stringify(result,null,2)],{type:'application/json;charset=utf-8'}));
-    const a=document.createElement('a');a.href=url;a.download='聊天证据分析.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
-  }
-  async function copyReport(){
-    if(!result)return;
-    const r=result.report;
-    const body=[`聊天证据分析｜规则分 ${r.overallScore}/100`,r.summary,'分数不是诈骗概率、人格评价或真实性定论。',...r.dimensions.flatMap(d=>[`${d.label}：${d.score}/100`,...d.evidence.map(e=>`原文第${e.lineNumber}行 ${e.speaker}：“${e.quote}” — ${e.reason}`)]),'全部确认原文：',...result.parsed.messages.map(m=>`${m.lineNumber}. ${m.speakerName}：${m.content}`)].join('\n');
-    try{await navigator.clipboard.writeText(body);setNotice('纯文本报告已复制，包含原文证据和未知身份。')}
-    catch{setNotice('浏览器未允许复制。请用导出按钮保存报告，或手动选择报告文字复制。')}
-  }
-  return <main className="chat-app"><nav className="tool-nav"><a className="brand" href="../"><span className="brand-symbol">崇</span> 崇楼工具</a><div><a aria-current="page" href="./">聊天证据</a><a href="../home/">家居空间 ↗</a></div><span className="privacy-dot">在你的浏览器处理</span></nav><div className="workspace-shell">
-    <header className="workspace-heading"><div><p className="section-kicker">聊天证据工作台</p><h1>看清对话，再做判断。</h1></div><p>保留原话，逐条核对身份。<br/>分析只提供值得核实的线索。</p></header>
-    <ol className="flow-nav"><li aria-current={step===1?'step':undefined}><b>1</b> 导入与校对</li><li aria-current={step===2?'step':undefined}><b>2</b> 确认身份</li><li aria-current={step===3?'step':undefined}><b>3</b> 查看证据</li></ol>
-    <section className="work-status" aria-live="polite"><p className="font-semibold">{step===1?'1 校对聊天文字':step===2?'2 确认每条发言':'3 查看证据与建议'}</p><p className="mt-2">{notice}</p>{busy&&<button className={`${button} mt-3`} onClick={()=>void cancel()}>取消识别 / 读取</button>}</section>
-    {step===1&&<div className="editor-grid"><div className="editor-column"><ChatImportPanel textValue={text} images={images} imagePanelOpen={open} isBusy={busy} importNotes={[]} onTextChange={v=>{generation.current++;setText(v);invalidate()}} onTextFileSelect={f=>void importFile(f)} onImageSelect={f=>void upload(f)} onImageRemove={id=>{setImages(v=>v.filter(i=>i.id!==id));setNotice('截图已移除，已识别的文字请在文本框中自行删除。')}} onToggleImagePanel={()=>setOpen(v=>!v)}/><details className="background-details"><summary>补充聊天背景 <span>选填，帮助理解语境</span></summary><IdentityConfirmPanel value={context} disabled={busy} onChange={v=>{setContext(v);invalidate()}}/></details><div className="flex flex-wrap gap-3"><button className={button} disabled={busy||!text.trim()} onClick={next}>文字已校对，去确认身份</button><button className={button} disabled={busy} onClick={()=>{setText('我：周六下午三点见面。\n对方：好的，不需要转账，也不用红包。');invalidate()}} data-secondary="true">填入虚构示例</button><button className={button} disabled={busy} onClick={()=>{setText('');setImages([]);previews.current.forEach(URL.revokeObjectURL);previews.current=[];invalidate()}} data-secondary="true">清空材料</button></div></div><aside className="evidence-preview"><div className="preview-heading"><span>原文预览</span><small>未确认前不做评分</small></div>{text.trim()?<ol>{text.split(/\n/).filter(Boolean).map((line,index)=><li key={index}><span>{String(index+1).padStart(2,"0")}</span><p>{line}</p></li>)}</ol>:<div className="empty-preview"><span className="empty-quote">“</span><h2>每一个判断，<br/>从一句原话开始。</h2><p>左侧导入聊天后，这里显示真实原文。没有预设结论。</p></div>}<p className="preview-footnote">规则分不是诈骗概率、人格评价或真实性定论。</p></aside></div>}
-    {step===2&&<section className="space-y-4 rounded-3xl bg-white p-6"><h2 className="text-2xl font-bold">谁说了这句话？</h2><p>身份未知的句子会保留，不用于判断对方。截图颜色不代表身份。</p><button className={button} onClick={()=>{setRows(v=>v.map(r=>r.speaker!=='uncertain'?{...r,reviewed:true}:r));setConfirmed(false)}}>按原文明示标记分配，再检查</button>{rows.map((r,index)=><div key={r.id} className="grid gap-3 border-t border-slate-100 py-4 md:grid-cols-[1fr_180px]"><div><small>原文第 {r.lineNumber} 行 · {r.speakerName}</small><p className="whitespace-pre-wrap">{r.content}</p></div><select aria-label={`第${index+1}条发言身份`} className="rounded-xl border p-3" value={r.reviewed?r.speaker:''} onChange={e=>{const speaker=e.target.value as Speaker;setRows(v=>v.map(x=>x.id===r.id?{...x,speaker,speakerName:speaker==='self'?'我':speaker==='target'?'对方':'未知',reviewed:true}:x));setConfirmed(false)}}><option value="" disabled>请选择身份</option><option value="self">我</option><option value="target">对方</option><option value="uncertain">无法确认，保留未知</option></select></div>)}<label className="flex gap-3"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}/>我已核对文字和发言归属，未知条目保持未知</label><p className="text-sm text-slate-500">尚未确认 {rows.filter(r=>!r.reviewed).length} 条；至少需要一条明确属于对方的发言。</p><div className="flex gap-3"><button className={button} onClick={()=>{setStep(1);setConfirmed(false)}}>返回修改原文</button><button className={button} disabled={!confirmed||rows.some(r=>!r.reviewed)||!rows.some(r=>r.speaker==='target')} onClick={analyze}>确认身份，生成分析</button></div></section>}
-    {step===3&&result&&<><RiskReport report={result.report} parsed={result.parsed}/><details className="rounded-2xl bg-white p-5"><summary>查看全部确认原文（含未知）</summary>{result.parsed.messages.map(r=><p className="mt-2" key={r.id}>{r.lineNumber}. {r.speakerName}：{r.content}</p>)}</details><div className="flex flex-wrap gap-3"><button className={button} onClick={()=>{setStep(2);setConfirmed(false)}}>修改身份</button><button className={button} onClick={()=>setStep(1)}>补充原文 / 重新开始</button><button className={button} onClick={()=>void copyReport()}>复制结果</button><button className={button} onClick={download}>导出证据与报告</button></div></>}
-  </div></main>;
+ const [isDemo,setIsDemo]=useState(false);
+ const [text,setText]=useState(''),[documents,setDocuments]=useState<SourceDocument[]>([]),[stage,setStage]=useState<'edit'|'identity'|'report'>('edit');
+ const [rows,setRows]=useState<Reviewed[]>([]),[confirmed,setConfirmed]=useState(false),[report,setReport]=useState<RiskReport|null>(null),[context,setContext]=useState(initialContext);
+ const [busy,setBusy]=useState(false),[status,setStatus]=useState('导入聊天，先核对文字和发言人。'),[dedupe,setDedupe]=useState(true),[filter,setFilter]=useState('all'),[query,setQuery]=useState(''),[selectedSource,setSelectedSource]=useState<string|null>(null),[selectedMessage,setSelectedMessage]=useState<string|null>(null),[mobile,setMobile]=useState<'chat'|'risk'>('chat');
+ const sourceDialog=useRef<HTMLDialogElement>(null);
+ const fileInput=useRef<HTMLInputElement>(null),imageInput=useRef<HTMLInputElement>(null),editor=useRef<HTMLTextAreaElement>(null),job=useRef<OcrTask|null>(null),generation=useRef(0),urls=useRef<string[]>([]);
+ useEffect(()=>()=>{generation.current++;void job.current?.cancel();urls.current.forEach(URL.revokeObjectURL)},[]);
+ useEffect(()=>{if(!selectedSource)return;const trigger=document.activeElement;sourceDialog.current?.showModal();return()=>{sourceDialog.current?.close();if(trigger instanceof HTMLElement)trigger.focus()}},[selectedSource]);
+ const invalidate=()=>{setStage('edit');setRows([]);setConfirmed(false);setReport(null)};
+ const sources:ImportSource[]=documents.some(d=>d.kind==='image')?['text','image']:['text'];
+ async function cancel(){generation.current++;await job.current?.cancel();job.current=null;setBusy(false);setDocuments(d=>d.map(x=>x.status==='working'?{...x,status:'error',error:'已取消'}:x));setStatus('已停止识别并释放资源，可以重新导入。')}
+ async function upload(files:File[],kind:'image'|'file'){
+  if(busy||!files.length)return;const run=++generation.current;setBusy(true);invalidate();if(isDemo){setText('');setDocuments([]);setIsDemo(false)}let next=isDemo?[]:[...documents];
+  for(const file of files.slice(0,12)){if(run!==generation.current)break;const id=crypto.randomUUID();const url=kind==='image'?URL.createObjectURL(file):undefined;if(url)urls.current.push(url);next=[...next,{id,name:file.name,kind,text:'',url,status:'working'}];setDocuments([...next]);
+   try{let found:string;if(kind==='image'){const task=createOcrTask(file,p=>{if(run===generation.current)setStatus(`${file.name} · ${p.stage} · ${p.elapsed.toFixed(1)} 秒`)});job.current=task;found=(await task.result).text}else found=(await readChatFile(file)).text;if(run!==generation.current)break;next=next.map(d=>d.id===id?{...d,text:found,status:'ready'}:d);setDocuments([...next]);setText(v=>[v,found].filter(Boolean).join('\n'));setStatus('材料已导入；可调整截图顺序、处理重叠内容，再校对。')}
+   catch(e){if(run!==generation.current)break;const error=e instanceof Error?e.message:'读取失败';next=next.map(d=>d.id===id?{...d,status:'error',error}:d);setDocuments([...next]);setStatus(error)}
+  }if(run===generation.current){setBusy(false);job.current=null}
+ }
+ function moveSource(index:number,offset:number){const next=[...documents];[next[index],next[index+offset]]=[next[index+offset],next[index]];setDocuments(next);setStatus('材料顺序已调整。点“按当前顺序合并”应用到校对区。')}
+ function merge(){const m=mergeDocuments(documents,dedupe);setText(m.text);invalidate();setStatus(`已按材料顺序重新合并，去除 ${m.removed} 行截图连续重叠。请校对身份、数字与否定词。`)}
+ function next(){const parsed=parseChatText(text,sources,context.selfSide);if(!parsed.messages.length){setStatus('请先导入或粘贴聊天。');return}setRows(parsed.messages.map(m=>({...m,reviewed:false})));setConfirmed(false);setStage('identity');setStatus('逐条确认身份；无法判断的发言保留未知。')}
+ function analyze(){if(!confirmed||rows.some(r=>!r.reviewed)||!rows.some(r=>r.speaker==='target'))return;const conversation={rawText:text,messages:rows,summary:buildParseSummary(rows,sources)};setReport(analyzeRisk({conversation,context}));setStage('report');setMobile('risk');setStatus('分析依据为已确认聊天中的规则线索。请结合实际经历核实，不据此给人定性。')}
+ function jump(id:string){setSelectedMessage(id);setFilter('all');setQuery('');setMobile('chat');const row=rows.find(r=>r.id===id);if(row){const source=sourceForLine(text.split('\n')[row.lineNumber-1]||'',documents)[0];void source}setTimeout(()=>document.getElementById(`message-${id}`)?.scrollIntoView({block:'center',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'auto':'smooth'}),30)}
+ const issues=report?.dimensions.filter(d=>focusKeys.includes(d.key)&&d.evidence.length>0).sort((a,b)=>b.score-a.score)||[];
+ const highlightedIds=new Set(issues.flatMap(d=>d.evidence.map(e=>e.messageId)));
+ const visible=rows.filter(r=>(filter==='all'||filter==='risk'?filter==='all'||highlightedIds.has(r.id):r.speaker===filter)&&(!query||r.content.includes(query)));
+ const selected=documents.find(d=>d.id===selectedSource);
+ async function copy(value:string){try{await navigator.clipboard.writeText(value);setStatus('已复制，可按真实情况修改后使用。')}catch{setStatus('浏览器未允许复制，请选择文字复制或下载报告。')}}
+ function exportReport(format:'html'|'json'){
+  if(!report||stage!=='report'||!confirmed)return;const payload={product:'恋爱聊天风险分析器',isDemo,basis:'已确认原文与规则线索，非人格判定或诈骗概率',context,report,messages:rows,sources:documents.map(d=>({id:d.id,name:d.name,kind:d.kind,text:d.text}))};
+  const esc=escapeHtml;const body=format==='json'?JSON.stringify(payload,null,2):`<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>恋爱交往风险报告</title><style>body{font:16px/1.8 system-ui;max-width:900px;padding:30px;margin:auto;color:#20303e}blockquote{border-left:3px solid #8b78d0;padding:12px;background:#f3f1f8}article{border-bottom:1px solid #ddd;padding:16px 0}small{color:#68717b}</style><h1>恋爱交往风险报告</h1>${isDemo?'<p><strong>虚构聊天示例，非真实对话；仅用于体验功能。</strong></p>':''}<p>${esc(payload.basis)}</p><p>${esc(report.summary)}</p>${issues.map(d=>`<article><h2>${esc(d.label)}</h2><p>${esc(d.description)}</p>${d.evidence.map(e=>`<blockquote><a href="#line-${e.lineNumber}">原文第${e.lineNumber}行</a>：${esc(e.quote)}<br><small>${esc(e.reason)}</small></blockquote>`).join('')}<p>待核实：${esc(guidance[d.key]?.question||'补充完整上下文。')}</p><p>应对示例：${esc(guidance[d.key]?.reply||'先说清双方边界。')}</p></article>`).join('')}<h2>确认原文</h2>${rows.map(r=>`<p id="line-${r.lineNumber}"><small>${r.lineNumber} · ${esc(r.speakerName)} · ${esc(r.timestamp||'时间未标注')}</small><br>${esc(r.content)}</p>`).join('')}</html>`;
+  const url=URL.createObjectURL(new Blob([body],{type:format==='json'?'application/json;charset=utf-8':'text/html;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download=`${isDemo?'示例-':''}恋爱交往风险报告.${format}`;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
+ }
+ return <div className="dating-app"><header className="dating-header"><div className="dating-brand"><span className="brand-mark" aria-hidden="true">◈</span><div><h1>恋爱聊天风险分析器</h1><small>看见风险线索，守住交往边界</small></div></div><span className="local-label">● 聊天仅在浏览器处理</span><button onClick={()=>{setIsDemo(true);setText(demo);setDocuments([]);invalidate();setStatus('当前为虚构恋爱索财案例，可直接校对并分析。')}} disabled={busy}>体验案例</button></header>
+ {isDemo&&<div className="dating-demo-banner"><span><strong>虚构聊天示例</strong> · 非真实对话，报告和导出保留此标记</span><button disabled={busy} onClick={()=>{setIsDemo(false);setText('');setDocuments([]);invalidate();setStatus('可以导入你自己的聊天材料。')}}>清空示例，分析自己的聊天</button></div>}
+ <div className="dating-steps"><span className={stage==='edit'?'active':''}>导入与校对</span><i>›</i><span className={stage==='identity'?'active':''}>确认发言人</span><i>›</i><span className={stage==='report'?'active':''}>风险与应对</span><div role="status">{status}</div>{busy&&<button onClick={()=>void cancel()}>停止识别</button>}</div>
+ <div className="dating-grid"><aside className="source-rail"><div className="rail-heading"><h2>聊天材料</h2><span>{documents.length}</span></div><div className="import-tools"><button disabled={busy} onClick={()=>imageInput.current?.click()}>＋ 截图</button><button disabled={busy} onClick={()=>fileInput.current?.click()}>导入文件</button></div><input ref={imageInput} className="sr-only" type="file" multiple accept="image/*" onChange={e=>{void upload(Array.from(e.target.files||[]),'image');e.target.value=''}}/><input ref={fileInput} className="sr-only" type="file" multiple accept=".txt,.json,.csv,.html" onChange={e=>{void upload(Array.from(e.target.files||[]),'file');e.target.value=''}}/>
+ {!documents.length&&<p className="rail-empty">截图按时间顺序添加；也可以直接在主区粘贴文字。</p>}
+ <div className="source-list">{documents.map((d,i)=><div key={d.id} className={`source-item ${selectedSource===d.id?'selected':''}`}><button className="source-select" onClick={()=>setSelectedSource(selectedSource===d.id?null:d.id)}>{d.url?<img src={d.url} alt="来源缩略图"/>:<span className="file-symbol">文</span>}<span><b>{d.name}</b><small>{d.status==='ready'?`${d.text.split('\n').length} 行`:d.status==='working'?'识别中':d.error||'待识别'}</small></span></button><div className="source-actions"><button aria-label={`${d.name}上移`} disabled={busy||i===0} onClick={()=>moveSource(i,-1)}>↑</button><button aria-label={`${d.name}下移`} disabled={busy||i===documents.length-1} onClick={()=>moveSource(i,1)}>↓</button><button disabled={busy} onClick={()=>{setDocuments(v=>v.filter(x=>x.id!==d.id));setSelectedSource(null);invalidate();setStatus('材料已移除。当前校对文字保留，可重新合并或手动删除对应内容。')}}>移除</button></div></div>)}</div>
+ {documents.length>0&&<div className="merge-tools"><label><input type="checkbox" checked={dedupe} onChange={e=>setDedupe(e.target.checked)}/>合并截图连续重叠</label><button disabled={busy} onClick={merge}>按当前顺序合并</button><small>此操作替换当前校对内容。</small></div>}
+ <details className="context-settings"><summary>交往背景</summary><label>认识渠道<select value={context.acquaintanceChannel} onChange={e=>{setContext(v=>({...v,acquaintanceChannel:e.target.value as BackgroundContext["acquaintanceChannel"]}));invalidate()}}>{['其他 / 不确定','相亲 / 家人朋友介绍','婚恋平台 / 相亲软件','微信 / QQ 陌生人添加','短视频 / 直播 / 私信认识'].map(v=><option key={v}>{v}</option>)}</select></label><label>交往阶段<select value={context.chatStage} onChange={e=>{setContext(v=>({...v,chatStage:e.target.value as BackgroundContext["chatStage"]}));invalidate()}}>{['不确定','刚加好友，还没见面','暧昧中但没确定关系','已经确定恋爱关系','聊了一段时间，但一直没见面','对方经常忽冷忽热'].map(v=><option key={v}>{v}</option>)}</select></label><label>原文左右归属<select value={context.selfSide} onChange={e=>{setContext(v=>({...v,selfSide:e.target.value as BackgroundContext['selfSide']}));invalidate()}}><option value="auto">保持未知，逐条确认</option><option value="right">右侧是我</option><option value="left">左侧是我</option></select></label></details></aside>
+ <div className="mobile-tabs"><button aria-pressed={mobile==='chat'} onClick={()=>setMobile('chat')}>聊天</button><button aria-pressed={mobile==='risk'} onClick={()=>setMobile('risk')}>风险与应对</button></div>
+ <section className={`conversation-panel mobile-${mobile==='chat'?'show':'hide'}`}><div className="panel-toolbar"><h2>{stage==='edit'?'聊天原文':stage==='identity'?'确认每条发言':'对话时间线'}</h2>{stage!=='edit'&&<button onClick={()=>{setStage('edit');setConfirmed(false);setReport(null)}}>编辑原文</button>}{stage==='edit'&&<button disabled={busy} onClick={()=>{setText('');invalidate()}}>清空文字</button>}</div>
+ {stage==='edit'?<><textarea ref={editor} className="chat-editor" value={text} disabled={busy} placeholder={'在这里粘贴你们的聊天…\n\n我：周六能见一面吗？\n对方：先发个红包，让我看看你的诚意。\n\n保留时间、前后对话和原始称呼，有助于核实。'} onChange={e=>{setText(e.target.value);invalidate()}}/><div className="editor-bottom"><small>未知身份不猜测。截图 OCR 后请特别校对数字和否定词。</small><button className="primary" disabled={busy||!text.trim()} onClick={next}>文字已校对，确认身份 →</button></div></>:<><div className="timeline-filters"><select aria-label="筛选发言" value={filter} onChange={e=>setFilter(e.target.value)}><option value="all">全部发言</option><option value="self">只看我</option><option value="target">只看对方</option><option value="uncertain">未知身份</option>{stage==='report'&&<option value="risk">风险关联</option>}</select><input aria-label="搜索聊天" placeholder="搜索原话" value={query} onChange={e=>setQuery(e.target.value)}/></div>
+ {stage==='identity'&&<button className="confirm-explicit" onClick={()=>{setRows(v=>v.map(r=>r.speaker!=='uncertain'?{...r,reviewed:true}:r));setConfirmed(false);setReport(null)}}>按原文明示的“我 / 对方”批量标记，随后检查</button>}
+ <div className="message-list">{visible.map(r=>{const origins=sourceForLine(text.split('\n')[r.lineNumber-1]||'',documents);return <article id={`message-${r.id}`} key={r.id} className={`message ${r.speaker} ${selectedMessage===r.id?'located':''}`}><div className="message-meta"><b>{r.speakerName}</b><span>{r.timestamp||'时间未标注'} · 第 {r.lineNumber} 行</span>{highlightedIds.has(r.id)&&<em>关联线索</em>}</div><p>{r.content}</p>{origins.length>0?<button className="origin" onClick={()=>setSelectedSource(origins[0].id)}>{origins.map(o=>`${o.name} · ${o.line}行`).join(' / ')} ↗</button>:<small className="origin">粘贴 / 校对文字，无来源截图匹配</small>}{stage==='identity'&&<select aria-label={`第${r.lineNumber}行身份`} value={r.reviewed?r.speaker:''} onChange={e=>{const speaker=e.target.value as Speaker;setRows(v=>v.map(x=>x.id===r.id?{...x,speaker,speakerName:speaker==='self'?'我':speaker==='target'?'对方':'未知',reviewed:true}:x));setConfirmed(false);setReport(null)}}><option value="" disabled>请选择发言人</option><option value="self">我</option><option value="target">对方</option><option value="uncertain">无法确认，保留未知</option></select>}</article>})}{!visible.length&&<p className="quiet">没有符合筛选的发言。</p>}</div>
+ {stage==='identity'&&<div className="identity-action"><label><input type="checkbox" checked={confirmed} onChange={e=>{setConfirmed(e.target.checked);setReport(null)}}/>我已核对文字和归属，无法确认的保持未知</label><small>尚未确认 {rows.filter(r=>!r.reviewed).length} 条；至少需一条对方发言。</small><button className="primary" disabled={!confirmed||rows.some(r=>!r.reviewed)||!rows.some(r=>r.speaker==='target')} onClick={analyze}>查看恋爱交往风险 →</button></div>}</>}
+ </section>
+ <aside className={`risk-panel mobile-${mobile==='risk'?'show':'hide'}`}><div className="panel-toolbar"><h2>风险与应对</h2>{report&&<span className="rule-tag">规则线索</span>}</div>{!report?<div className="risk-empty"><span className="evidence-symbol">⌁</span><h3>这段关系，哪里需要留意？</h3><p>检查索财、情绪施压、身份疑点和反复失信。每条线索会带原话、待核实问题和应对建议。</p><div className="risk-topics"><span>金钱索取</span><span>情绪操控</span><span>失信回避</span><span>身份疑点</span><span>越界施压</span></div><small>先确认聊天身份，再分析。不会给人贴“渣男／渣女”标签。</small></div>:<><div className="report-overview"><span>{issues.length?`${issues.length} 个维度出现待核实线索`:'这段聊天未命中明确风险线索'}</span><p>不代表对方安全或危险。以下仅依据你提供的已确认片段。</p><div className="real-stats"><span><b>{rows.filter(r=>r.speaker==='target').length}</b>对方发言</span><span><b>{rows.filter(r=>r.speaker==='self').length}</b>我方发言</span><span><b>{rows.filter(r=>r.speaker==='uncertain').length}</b>未知</span></div></div>
+ {issues.map(d=><article className="risk-issue" key={d.key}><h3>{d.label}</h3><p className="issue-description">{d.description}</p>{d.evidence.map(e=>{const i=rows.findIndex(r=>r.id===e.messageId);return <div key={`${e.messageId}-${e.keyword}`} className="evidence"><button onClick={()=>jump(e.messageId)}><small>原文第{e.lineNumber}行 · 点回聊天 ↗</small><q>{e.quote}</q></button><p>{e.reason}</p><details><summary>查看前后语境</summary>{rows.slice(Math.max(0,i-1),i+2).map(m=><p key={m.id}>{m.speakerName}：{m.content}</p>)}</details></div>})}<div className="next-action"><b>先核实</b><p>{guidance[d.key]?.question}</p><b>可以这样回应</b><p>{guidance[d.key]?.reply}</p><button onClick={()=>void copy(guidance[d.key]?.reply||'')}>复制应对示例</button></div></article>)}
+ <div className="report-actions"><button onClick={()=>{setStage('identity');setConfirmed(false);setReport(null);setMobile('chat')}}>重新确认身份</button><button onClick={()=>exportReport('html')}>下载可读报告</button><button onClick={()=>exportReport('json')}>导出完整数据</button><button onClick={()=>void copy([...(isDemo?['虚构聊天示例，非真实对话；仅用于体验功能。']:[]),report.summary,...issues.flatMap(d=>[d.label,...d.evidence.map(e=>`第${e.lineNumber}行：${e.quote}；${e.reason}`),guidance[d.key]?.question||'',guidance[d.key]?.reply||''])].join('\n'))}>复制分析</button></div><p className="report-limit">这里只识别规则线索，不是语义 AI 总结、人格诊断或诈骗概率。引用、玩笑与遗漏语境仍需人工核对。</p></> }</aside></div>
+ {selected&&<dialog ref={sourceDialog} className="source-dialog" aria-label="查看来源材料" onClose={()=>setSelectedSource(null)}><div className="dialog-top"><h2>{selected.name}</h2><button autoFocus onClick={()=>setSelectedSource(null)}>关闭来源 ✕</button></div>{selected.url&&<img src={selected.url} alt={`${selected.name}完整来源截图`}/>}<pre>{selected.text||selected.error}</pre></dialog>}
+ </div>
 }
+

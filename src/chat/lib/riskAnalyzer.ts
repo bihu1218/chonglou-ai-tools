@@ -88,8 +88,8 @@ function buildRiskDimension(key: RiskDimensionKey, messages: ChatMessage[], cont
 }
 
 function buildSincereDevelopment(messages: ChatMessage[]): RiskDimensionReport {
-  const evidence = collectEvidence("sincere_development", messages, true);
-  const score = clamp(25 + evidence.reduce((sum, item) => sum + weightFor("sincere_development", item.keyword), 0));
+  const evidence = collectEvidence("sincere_development", messages);
+  const score = clamp(evidence.reduce((sum, item) => sum + weightFor("sincere_development", item.keyword), 0));
   return {
     key: "sincere_development",
     label: dimensionLabels.sincere_development,
@@ -101,14 +101,12 @@ function buildSincereDevelopment(messages: ChatMessage[]): RiskDimensionReport {
 }
 
 function buildDatingReliability(messages: ChatMessage[], context: BackgroundContext): RiskDimensionReport {
-  const positiveEvidence = collectEvidence("dating_reliability_score", messages, true);
+  const positiveEvidence = collectEvidence("dating_reliability_score", messages);
   const negativeEvidence = collectNegativeReliability(messages);
-  let score = 55;
+  let score = 50;
   score += positiveEvidence.reduce((sum, item) => sum + weightFor("dating_reliability_score", item.keyword), 0);
   score -= negativeEvidence.reduce((sum, item) => sum + weightForNegativeReliability(item.keyword), 0);
-  if (context.acquaintanceChannel === "相亲 / 家人朋友介绍") score += 5;
-  if (context.chatStage.includes("一直没见面")) score -= 8;
-  if (context.moneyInvolvements.some((item) => item !== "没有")) score -= 8;
+
 
   return {
     key: "dating_reliability_score",
@@ -120,51 +118,31 @@ function buildDatingReliability(messages: ChatMessage[], context: BackgroundCont
   };
 }
 
-function collectEvidence(key: RiskDimensionKey, messages: ChatMessage[], includeSelf = false): EvidenceSnippet[] {
-  const rules = riskKeywordRules[key] || [];
-  const evidence: EvidenceSnippet[] = [];
-  const seen = new Set<string>();
-
-  messages.forEach((message) => {
-    if (!includeSelf && message.speaker !== "target") return;
-    rules.forEach((rule) => {
-      if (containsActiveKeyword(message.content, rule.keyword)) {
-        const signature = `${message.id}-${rule.keyword}`;
-        if (seen.has(signature)) return;
-        seen.add(signature);
-        evidence.push({
-          messageId: message.id,
-          speaker: message.speakerName,
-          quote: message.content,
-          reason: rule.reason,
-          keyword: rule.keyword,
-          lineNumber: message.lineNumber,
-        });
-      }
-    });
-  });
-  return evidence;
+function collectEvidence(key: RiskDimensionKey, messages: ChatMessage[]): EvidenceSnippet[] {
+  const rules = [...(riskKeywordRules[key] || [])].sort((a,b)=>b.weight-a.weight);
+  return evidenceForRules(messages.filter(message=>dimensionHasContext(key,message.content)),rules);
 }
-
-function collectNegativeReliability(messages: ChatMessage[]): EvidenceSnippet[] {
-  const evidence: EvidenceSnippet[] = [];
-  messages.forEach((message) => {
-    if (message.speaker !== "target") return;
-    negativeReliabilityRules.forEach((rule) => {
-      if (containsActiveKeyword(message.content, rule.keyword)) {
-        evidence.push({
-          messageId: message.id,
-          speaker: message.speakerName,
-          quote: message.content,
-          reason: rule.reason,
-          keyword: rule.keyword,
-          lineNumber: message.lineNumber,
-        });
-      }
-    });
-  });
-  return evidence.slice(0, 6);
+function dimensionHasContext(key:RiskDimensionKey,text:string){
+ const clauses=activeSegments(text);
+ const request=(c:string)=>/(?:给我|帮我|借我|转给|先转|请我|发个|替我|需要你|要你|你.{0,12}(?:转|付|发|买|交|帮))/.test(c);
+ if(key==='financial_risk')return clauses.some(c=>request(c)&&riskKeywordRules.financial_risk.some(r=>containsActiveKeyword(c,r.keyword)));
+ if(key==='romance_scam_risk')return clauses.some(c=>/(?:带你|稳赚|内部消息|你.{0,12}(?:投|充|交|付|注册)|先.{0,8}(?:投|充|交)|保证金.{0,15}提现|提现.{0,15}保证金)/.test(c)&&riskKeywordRules.romance_scam_risk.some(r=>containsActiveKeyword(c,r.keyword)));
+ if(key==='beng_laotou_risk')return clauses.some(c=>request(c)||/(?:陪你聊这么久|你不会连这个都舍不得|看看你的诚意|随便发点|表示一下)/.test(c));
+ return true;
 }
+function evidenceForRules(messages:ChatMessage[],rules:{keyword:string;reason:string;weight:number}[]):EvidenceSnippet[]{
+ const seen=new Set<string>(),evidence:EvidenceSnippet[]=[];
+ for(const message of messages){
+  if(message.speaker!=='target')continue;
+  const signature=message.content.replace(/\s+/g,'');
+  if(seen.has(signature))continue;
+  const rule=rules.find(rule=>containsActiveKeyword(message.content,rule.keyword));
+  if(!rule)continue;seen.add(signature);
+  evidence.push({messageId:message.id,speaker:message.speakerName,quote:message.content,reason:rule.reason+' 这是待核实的话语线索，需结合前后语境确认意图。',keyword:rule.keyword,lineNumber:message.lineNumber});
+ }
+ return evidence;
+}
+function collectNegativeReliability(messages:ChatMessage[]):EvidenceSnippet[]{return evidenceForRules(messages,[...negativeReliabilityRules].sort((a,b)=>b.weight-a.weight)).slice(0,6)}
 
 function baseRiskScore(key: RiskDimensionKey, evidence: EvidenceSnippet[]) {
   if (evidence.length === 0) return 0;
@@ -174,7 +152,7 @@ function baseRiskScore(key: RiskDimensionKey, evidence: EvidenceSnippet[]) {
 }
 
 function bengCompositeBonus(messages: ChatMessage[], evidence: EvidenceSnippet[]) {
-  const text = messages.filter(m=>m.speaker === "target").map((item) => item.content).join("\n");
+  return Math.max(0,...messages.filter(m=>m.speaker === "target").map(message=>{const text=message.content;
   const hasNickname = ["哥", "宝", "想你"].some((word) => containsActiveKeyword(text, word));
   const hasSmallAsk = ["奶茶", "外卖", "红包", "买杯喝的", "随便发点", "诚意"].some((word) => containsActiveKeyword(text, word));
   const avoidsMeeting = ["不方便见面", "今天不方便", "下次吧"].some((word) => containsActiveKeyword(text, word));
@@ -183,10 +161,11 @@ function bengCompositeBonus(messages: ChatMessage[], evidence: EvidenceSnippet[]
   if (hasSmallAsk && avoidsMeeting && evidence.length >= 2) return 18;
   if (hasNickname && hasSmallAsk) return 10;
   return 0;
+}));
 }
 
 function scamCompositeBonus(messages: ChatMessage[], evidence: EvidenceSnippet[]) {
-  const text = messages.filter(m=>m.speaker === "target").map((item) => item.content).join("\n");
+  return Math.max(0,...messages.filter(m=>m.speaker === "target").map(message=>{const text=message.content;
   const intimacy = ["宝", "想你", "确定关系", "以后一起"].some((word) => containsActiveKeyword(text, word));
   const moneyGuide = ["投资", "理财", "副业", "平台充值", "带你赚钱"].some((word) => containsActiveKeyword(text, word));
   const noVerify = ["不方便见面", "不方便视频", "暂时不方便视频", "我在国外", "我在出差"].some((word) => containsActiveKeyword(text, word));
@@ -195,48 +174,39 @@ function scamCompositeBonus(messages: ChatMessage[], evidence: EvidenceSnippet[]
   if (moneyGuide && noVerify && evidence.length >= 2) return 22;
   if (moneyGuide && transfer) return 16;
   return 0;
+}));
 }
 
-const negationBeforeKeyword = /(?:不需要|不用|无需|不要|别|不必|不会|没有)(?:再|你|我|给我|给你)?$/;
-const directMoneyRequest = /(?:你|麻烦你|请你|能不能|可以)(?:先|马上|现在|立刻)?[^，。！？\n]{0,8}(转账|帮我转|转给我|支付|借我|发个红包)|(?:先|马上|现在|立刻)(转账|转给我|支付|帮我转)/g;
-const scamMarkers = ["投资", "理财", "内部消息", "稳赚", "带你赚钱", "平台充值", "虚拟币", "期货", "提现", "保证金"];
-const noVerifyMarkers = ["不方便见面", "不方便视频", "暂时不方便视频", "我在国外", "我在出差"];
-
-function containsActiveKeyword(text: string, keyword: string) {
-  let start = 0;
-  while (true) {
-    const index = text.indexOf(keyword, start);
-    if (index < 0) return false;
-    const prefix = text.slice(Math.max(0, index - 10), index);
-    if (!negationBeforeKeyword.test(prefix)) return true;
-    start = index + Math.max(1, keyword.length);
+// Sentence-scoped attribution and negation. These are conservative rules, not semantic certainty.
+function activeSegments(text:string):string[]{
+ return text.replace(/(?:不过|但是|然而|但你|可是|否则)/g,'。$&').split(/[。！？!?\n；;]/).filter(sentence=>{
+  return !/(?:新闻.{0,18}(?:说|提到|里)|(?:例句|举例|例如|示例|假设|引用|台词|转述)[:：]|骗子(?:常|会|曾|在)?.{0,8}(?:说|要求)|(?:他说|她说|对方说)[“「"])/.test(sentence);
+ }).flatMap(sentence=>sentence.split(/[，,]/)).filter(Boolean);
+}
+function containsActiveKeyword(text:string,keyword:string):boolean{
+ for(const clause of activeSegments(text)){
+  let start=0;
+  while(start<clause.length){const index=clause.indexOf(keyword,start);if(index<0)break;
+   const prefix=clause.slice(0,index);
+   const negated=/(?:不需要|不用|无需|不要|不必|不会|从不|并不|没有|不能|别)(?:[^，。！？\n]{0,24})$/.test(prefix)&&!/(?:不是不|不会不|不能不|不得不|并非不)/.test(prefix);
+   if(!negated)return true;start=index+keyword.length;
   }
+ }return false;
 }
-
-function hasActiveDirectMoneyRequest(text: string) {
-  directMoneyRequest.lastIndex = 0;
-  for (const match of text.matchAll(directMoneyRequest)) {
-    const action = match[1] || match[2] || "";
-    const actionOffset = match[0].lastIndexOf(action);
-    const actionStart = (match.index || 0) + Math.max(0, actionOffset);
-    const prefix = text.slice(Math.max(0, actionStart - 10), actionStart);
-    if (!negationBeforeKeyword.test(prefix)) return true;
-  }
-  return false;
+const directMoneyRequest=/(?:你|麻烦你|请你|能不能|可以)(?:先|马上|现在|立刻)?[^，。！？\n]{0,8}(转账|帮我转|转给我|支付|借我|发个红包)|(?:先|马上|现在|立刻)(转账|转给我|支付|帮我转)/g;
+const scamMarkers=['投资','理财','内部消息','稳赚','带你赚钱','平台充值','虚拟币','期货','提现','保证金'];
+const noVerifyMarkers=['不方便见面','不方便视频','暂时不方便视频','我在国外','我在出差'];
+function hasActiveDirectMoneyRequest(text:string){
+ return activeSegments(text).some(clause=>{directMoneyRequest.lastIndex=0;return [...clause.matchAll(directMoneyRequest)].some(match=>containsActiveKeyword(clause,match[1]||match[2]))});
 }
-
-function criticalRiskFloor(
-  messages: ChatMessage[],
-  byKey: Record<RiskDimensionKey, RiskDimensionReport>,
-) {
-  const targetText = messages.filter((message) => message.speaker !== "self").map((message) => message.content).join("\n");
-  const directRequest = hasActiveDirectMoneyRequest(targetText);
-  const scamCount = scamMarkers.filter((marker) => containsActiveKeyword(targetText, marker)).length;
-  const avoidsVerification = noVerifyMarkers.some((marker) => containsActiveKeyword(targetText, marker));
-  let floor = directRequest ? 56 : 0;
-  if (scamCount >= 2 || (byKey.romance_scam_risk.score >= 80 && byKey.financial_risk.score >= 60)) floor = Math.max(floor, 56);
-  if (scamCount >= 3 && (avoidsVerification || byKey.fake_persona_risk.score >= 60 || byKey.meeting_progress_risk.score >= 60)) floor = Math.max(floor, 76);
-  return floor;
+function criticalRiskFloor(messages:ChatMessage[],_byKey:Record<RiskDimensionKey,RiskDimensionReport>){
+ return Math.max(0,...messages.filter(m=>m.speaker==='target').map(message=>{
+  const text=message.content,direct=hasActiveDirectMoneyRequest(text);
+  const markers=scamMarkers.filter(k=>containsActiveKeyword(text,k)).length;
+  const avoids=noVerifyMarkers.some(k=>containsActiveKeyword(text,k));
+  const investmentContext=dimensionHasContext('romance_scam_risk',text);
+  return investmentContext&&markers>=3&&avoids?76:direct||(investmentContext&&markers>=2)?56:0;
+ }));
 }
 
 function weightFor(key: RiskDimensionKey, keyword: string) {
@@ -306,23 +276,14 @@ function buildSuggestions(score: number, byKey: Record<RiskDimensionKey, RiskDim
   const suggestions = sceneFocusForContext(context).map((item) => `重点核对：${item}。`);
   if (score >= 56) suggestions.unshift("先降低投入，不要用转账、红包、礼物、打赏或平台充值证明关系。");
   if (byKey.meeting_progress_risk.score >= 45) suggestions.push("提出一次明确的线下见面或视频验证时间，如果继续回避，就降低关系预期。");
-  if (byKey.dating_reliability_score.score >= 70) suggestions.push("相亲靠谱度较高时，可以继续了解，但仍要保持金钱边界和见面安全。");
+  if (byKey.dating_reliability_score.score >= 70) suggestions.push("对方出现正向表达，可继续核对是否落实为行动；保持金钱边界和见面安全。");
   if (byKey.romance_scam_risk.score >= 45) suggestions.push("凡是涉及投资、理财、副业、充值、保证金的平台链接，都不要点、不注册、不转账。");
   if (context.analysisFocus.length > 0) suggestions.push(`你选择的重点是：${context.analysisFocus.join("、")}，建议围绕这些问题继续补充聊天证据。`);
   return Array.from(new Set(suggestions));
 }
 
-function confidenceForCount(count: number): ConfidenceLevel {
-  if (count < 12) return "低置信度";
-  if (count <= 60) return "中置信度";
-  return "高置信度";
-}
-
-function confidenceReason(confidence: ConfidenceLevel, count: number) {
-  if (confidence === "低置信度") return `共识别 ${count} 条消息，样本偏少，只能作为初步提醒。`;
-  if (confidence === "中置信度") return `共识别 ${count} 条消息，可以进行基础关系风险判断。`;
-  return `共识别 ${count} 条以上消息，样本较充分，规则判断更稳定。`;
-}
+function confidenceForCount(_count:number):ConfidenceLevel{return "低置信度"}
+function confidenceReason(_confidence:ConfidenceLevel,count:number){return `共识别 ${count} 条已确认身份的消息。规则匹配未经概率校准，消息数量不提高结论置信度；引用、反讽及跨句意图仍需人工核对。`}
 
 function levelForScore(score: number): RiskLevel {
   if (score >= 76) return "极高";
