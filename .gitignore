@@ -1,0 +1,8 @@
+node_modules/
+.vite/
+*.tsbuildinfo
+.env*
+*.log
+*.traineddata*
+model-cache/
+test-results/

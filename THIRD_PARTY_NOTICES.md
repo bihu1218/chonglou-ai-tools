@@ -1,0 +1,28 @@
+# 第三方归属与许可
+
+以下文件保持上游内容；仅应用代码和样式由本项目组织。
+
+| 组件 | 固定版本 | 上游声明 | 使用 |
+| --- | --- | --- | --- |
+| React / React DOM | 19.2.7 | MIT | 界面 |
+| scheduler | 0.27.0 | MIT | React 运行依赖 |
+| lucide-react | 1.22.0 | ISC，部分图标 MIT，见原文 | 聊天页图标 |
+| Tesseract.js | 7.0.0 | Apache-2.0 | `public/ocr/worker.min.js` |
+| tesseract.js-core | 7.0.0 | Apache-2.0 | 六种 WASM 引擎脚本 |
+| bmp-js | 0.1.0 | MIT | OCR Worker 依赖 |
+| idb-keyval | 6.2.6 | Apache-2.0 | 模型缓存 |
+| is-url | 1.2.4 | MIT | OCR Worker 依赖；包中许可声明在 README |
+| regenerator-runtime | 0.13.11 | MIT | OCR Worker 依赖 |
+| wasm-feature-detect | 1.8.0 | Apache-2.0 | 浏览器引擎选择 |
+| zlibjs | 0.3.1 | MIT | 语言包解压 |
+| @tesseract.js-data/chi_sim | 1.0.0 | 包元数据声明 MIT | 运行时从 CDN 下载，不打包模型 |
+
+对应原文在 `licenses/`；Worker 的上游提取许可另保留为 `public/ocr/worker.min.js.LICENSE.txt`。`docs/ocr/` 是这些未修改静态资源的构建副本。未复制上游 source map，也没有新增外部脚本执行入口。
+
+- [Tesseract.js](https://github.com/naptha/tesseract.js)
+- [Tesseract.js-core](https://github.com/naptha/tesseract.js-core)
+- [中文数据包元数据](https://cdn.jsdelivr.net/npm/@tesseract.js-data/chi_sim@1.0.0/package.json)
+- 固定语言路径：`https://cdn.jsdelivr.net/npm/@tesseract.js-data/chi_sim@1.0.0/4.0.0_best_int/chi_sim.traineddata.gz`
+- 中文模型压缩文件为 1,718,768 字节，解压后为 2,471,033 字节。首次下载大小不包括引擎和网页资源。
+
+Vite、TypeScript、Tailwind CSS、PostCSS、Autoprefixer 与 React 编译插件为构建依赖，版本及完整解析结果记录在 `package-lock.json`；不在网页运行时向外下载它们。

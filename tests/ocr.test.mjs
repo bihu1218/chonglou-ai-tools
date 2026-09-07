@@ -1,0 +1,17 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {require} from './load.mjs';
+const {startOcr}=require('../src/chat/lib/ocrProtocol.ts');
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function worker(handler){return {terminated:0,actions:[],onmessage:null,onerror:null,terminate(){this.terminated++},postMessage(message){this.actions.push(message.action);handler?.(this,message)}}}
+const bytes=async()=>new Uint8Array([1]);
+const respond=(w,m,data={})=>queueMicrotask(()=>w.onmessage?.({data:{jobId:m.jobId,status:'resolve',data}}));
+test('mock OCR success checks ordered worker protocol and trims returned text',async()=>{const w=worker((w,m)=>respond(w,m,m.action==='recognize'?{text:' 我：你好\n对方：不需要转账。 '}:{}));const job=startOcr(bytes,()=>w,{},()=>{});const result=await job.result;assert.equal(result.text,'我：你好\n对方：不需要转账。');assert.deepEqual(w.actions,['load','loadLanguage','initialize','recognize']);assert.equal(w.terminated,1)});
+test('fatal worker error during pending image conversion settles immediately',async()=>{let finishImage;const w=worker();const job=startOcr(()=>new Promise(r=>finishImage=r),()=>w,{},()=>{});const rejected=assert.rejects(job.result,/加载失败/);w.onerror({});await rejected;assert.equal(w.terminated,1);finishImage(new Uint8Array([1]));await sleep(2);assert.equal(w.actions.length,0)});
+test('cancel during image conversion terminates owned worker',async()=>{const w=worker();const job=startOcr(()=>new Promise(()=>{}),()=>w,{},()=>{});const rejected=assert.rejects(job.result,{name:'AbortError'});await job.cancel();await rejected;assert.equal(w.terminated,1)});
+for(const blocked of ['load','loadLanguage','initialize','recognize'])test(`cancel during ${blocked} stops and cannot return stale results`,async()=>{let reached;const ready=new Promise(r=>reached=r);const w=worker((w,m)=>{if(m.action===blocked)reached(m);else respond(w,m)});const job=startOcr(bytes,()=>w,{},()=>{});const rejected=assert.rejects(job.result,{name:'AbortError'});const last=await ready;await job.cancel();w.onmessage?.({data:{jobId:last.jobId,status:'resolve',data:{text:'stale'}}});await rejected;assert.equal(w.terminated,1)});
+test('network stage timeout rejects and frees worker',async()=>{const w=worker();const job=startOcr(bytes,()=>w,{timeoutMs:15},()=>{});await assert.rejects(job.result,/超时/);assert.equal(w.terminated,1)});
+test('total timeout includes image decoding',async()=>{const w=worker();const job=startOcr(()=>new Promise(()=>{}),()=>w,{totalTimeoutMs:15},()=>{});await assert.rejects(job.result,/超时/);assert.equal(w.terminated,1)});
+test('worker postMessage failure releases resources',async()=>{const w=worker(()=>{throw new Error('post failed')});await assert.rejects(startOcr(bytes,()=>w,{},()=>{}).result,/post failed/);assert.equal(w.terminated,1)});
+test('model fetch rejection and empty OCR show failure',async()=>{const w=worker((w,m)=>queueMicrotask(()=>w.onmessage({data:{jobId:m.jobId,status:'reject',data:'Network unavailable'}})));await assert.rejects(startOcr(bytes,()=>w,{},()=>{}).result,/Network unavailable/);assert.equal(w.terminated,1);const empty=worker((w,m)=>respond(w,m,{text:' '}));await assert.rejects(startOcr(bytes,()=>empty,{},()=>{}).result,/没有识别到文字/);assert.equal(empty.terminated,1)});
+
+test('Chinese OCR spacing is normalized without joining lines or English words',async()=>{const w=worker((w,m)=>respond(w,m,{text:'对 方：不 需要 转账\n我：hello world'}));assert.equal((await startOcr(bytes,()=>w,{},()=>{}).result).text,'对方：不需要转账\n我：hello world')});
