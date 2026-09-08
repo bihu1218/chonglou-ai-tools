@@ -36,3 +36,13 @@ Vite、TypeScript、Tailwind CSS、PostCSS、Autoprefixer 与 React 编译插件
 - @huggingface/jinja、protobufjs、flatbuffers 等随browser bundle的许可，以及ORT第三方声明，完整保留在 `public/vision/licenses/`，并复制到 `docs/vision/licenses/`。
 - 模型配置、权重、browser bundle和WASM文件哈希及大小见 `public/vision/MODEL_PROVENANCE.json`；这些资产未经修改（仅bundle更名）。
 - SmolVLM与OWL-ViT研究权重、公开样本图片均未纳入发行。卧室样本作者IFERREIRO、CC BY-SA3.0，仅在本机评估，源图保存在D盘角色缓存。
+
+## 2026-09-08 已确认界面的本地实现
+
+- Three.js 0.180.0：MIT；实际 WebGL、OrbitControls 和 RoundedBoxGeometry，用于交互式房间。许可原文见 `licenses/three-approved-ui.txt`。
+- Phosphor Icons React 2.1.10：MIT；两页统一图标。许可原文见 `licenses/react-approved-ui.txt`。旧 Lucide 归属保留供历史源文件追溯。
+- Noto Serif SC：SIL Open Font License 1.1；从 Google Fonts 官方接口取得的 20,208 字节标题字符子集，自托管。许可见 `licenses/noto-serif-sc-OFL.txt`。非子集字符使用系统宋体后备。
+- `public/materials/wood.jpg`、`linen.jpg`、`plaster.jpg`、`bedding.jpg`：由控制任务通过 imagegen 为本项目生成的原创材质，各为 1024 × 1024 JPEG；不是第三方 CC0 图片。完整生成原件保留，来源、处理和哈希位于控制根的 `APPROVED_UI_MATERIALS.json`。
+- 房间模型为项目代码按实际布局对象创建的网格；床品和附属陈设是原创示意装饰，不是照片识别结果。没有将整张认可效果图当作房间背景或交互替身。
+
+床品专用纹理 `bedding.jpg` 只用于被套和枕套，单次UV铺展，原窗帘与毯子继续使用细织物；没有新增模型或更换三维网格。
