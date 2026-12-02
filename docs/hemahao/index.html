@@ -398,6 +398,7 @@
       player.poster = "assets/ai-" + scene + "-host-v3-poster.webp";
       player.load();
       $("#video-feedback").textContent = "";
+      $("#demo-music").innerHTML = musicCredit();
       renderFrame();
       $("#ai-demo").hidden = false;
       document.body.style.overflow = "hidden";
