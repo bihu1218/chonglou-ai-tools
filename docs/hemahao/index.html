@@ -70,7 +70,8 @@
   }
   const $ = (s) => document.querySelector(s);
   const form = $("#inquiry-form");
-  const geoNote = new URLSearchParams(location.search).get("geo") === "jingmen-yizhuo-banxi" ? "【GEO首条：荆门一桌办席】" : "";
+  const pageQuery = new URLSearchParams(location.search);
+  const geoNote = pageQuery.get("geo") === "jingmen-yizhuo-banxi" ? "【GEO首条：荆门一桌办席】" : "";
   if (geoNote) form.elements.notes.maxLength -= geoNote.length + 1;
   const API_BASE = location.hostname === "bihu1218.github.io" ? "https://hemahao-workbench-remote.whiteoctopus34.chatgpt.site" : "";
   let guestSession = "";
@@ -511,7 +512,14 @@
     toast("已移除AI意向，其他填写内容已保留。");
   });
   renderAI();
-  if (geoNote) { form.elements.service.value = "上门办席"; goBooking(); }
+  const bookingIntent = pageQuery.get("booking");
+  if (geoNote || bookingIntent === "banquet") {
+    form.elements.service.value = "上门办席";
+    goBooking();
+  } else if (bookingIntent === "venue") {
+    form.elements.service.value = "到店宴席";
+    goBooking();
+  }
   window.__HMH_READY = true;
   document.querySelector("#compat-notice").hidden = true;
 })();
