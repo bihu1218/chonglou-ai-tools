@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-CN"><head><meta name="referrer" content="no-referrer"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#11172b"><meta name="description" content="荆门上门宴、流动酒席，禾嫲好为主家定制 AI 喜宴开场电影、寿宴祝福片和亲人纪念影像。按来宾人数估桌数，用院子照片试摆桌椅和屏幕。 订席咨询锦安18872449841、芳芳13797972512、欢欢15872966565。"><title>荆门上门宴・AI 开席电影与 3D 摆桌｜禾嫲好</title><meta name="hmh-release" content="jm1212b"><link rel="canonical" href="https://bihu1218.github.io/chonglou-ai-tools/hemahao/"><meta property="og:type" content="website">
+<!doctype html><html lang="zh-CN"><head><meta name="referrer" content="no-referrer"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="theme-color" content="#11172b"><meta name="description" content="荆门上门宴、流动酒席，禾嫲好为主家定制 AI 喜宴开场电影、寿宴祝福片和亲人纪念影像。按来宾人数估桌数，用院子照片试摆桌椅和屏幕。 订席咨询锦安18872449841、芳芳13797972512、欢欢15872966565。"><title>荆门上门宴・AI 开席电影与 3D 摆桌｜禾嫲好</title><meta name="hmh-release" content="jm1212c"><link rel="canonical" href="https://bihu1218.github.io/chonglou-ai-tools/hemahao/"><meta property="og:type" content="website">
 <meta property="og:locale" content="zh_CN">
 <meta property="og:site_name" content="禾嫲好">
 <meta property="og:title" content="荆门上门宴・AI 开席电影与 3D 摆桌｜禾嫲好">
@@ -464,9 +464,35 @@ function control(){
  dialog.classList.toggle('hm-wide-film',current==='wedding');
  $('hm-resolution').textContent='原尺寸 · '+sizes[current];
 }
-function pathFor(){return asset+current+'.mp4?v=source1212'}
+let useOriginal=false,guard=0;
+const unsupported=new Set();
+function canUseOriginal(k){
+ if(unsupported.has(k)||(k!=='journey'&&k!=='return'))return false;
+ try{return !!v.canPlayType('video/mp4; codecs="hvc1.1.6.L'+(k==='journey'?'120':'93')+'.B0"')}catch(e){return false}
+}
+function pathFor(){return asset+current+(useOriginal?'-original':'')+'.mp4?v=source1212'}
+function endGuard(){clearInterval(guard);guard=0;v.onplay=null}
+function startGuard(token,start){
+ const began=performance.now();
+ let lastAdvance=began,previous=0;
+ v.onplay=()=>{if(guard)endGuard()};
+ guard=setInterval(()=>{
+   if(token!==loadId||!dialog.open||v.error||!v.paused){endGuard();return}
+   const now=performance.now(),d=v.duration||15.1;
+   let seconds=0;
+   try{if(v.buffered.length)seconds=v.buffered.end(0)}catch(e){}
+   if(seconds>previous){lastAdvance=now;previous=seconds}
+   const elapsed=(now-began)/1000;
+   const ready=seconds>=d-.12||(seconds>=2.1&&seconds+(seconds/elapsed)*Math.max(0,d-2.1)>=d);
+   if(ready||now-lastAdvance>2300||elapsed>=24){
+     endGuard();msg.textContent='';start();return
+   }
+   status('正在备播');line.value=Math.min(1,seconds/d);clock.textContent=Math.round(line.value*100)+'%';
+   msg.textContent='正在准备清晰画面，稍后自动播放。也可点影片直接播放。'
+ },100)
+}
 function release(){
- loadId++;
+ endGuard();loadId++;
  if(pending){pending.abort();pending=null}
  if(cacheURL){URL.revokeObjectURL(cacheURL);cacheURL=''}
  v.onwaiting=v.onplaying=v.onerror=v.oncanplay=v.onloadedmetadata=v.ontimeupdate=v.onended=v.onpause=null;
@@ -486,11 +512,16 @@ function media(at,play,fromDisk){
  v.onplaying=()=>{status(fromDisk?'已完整缓冲':'播放中');msg.textContent='';retry.hidden=true};
  v.onended=()=>{status('已播完');msg.textContent='';report()};
  v.onpause=()=>{if(v.error||v.ended||token!==loadId)return;status('已暂停')};
- v.onerror=()=>{if(!dialog.open||token!==loadId)return;status('连接中断');msg.textContent='请点重试，也可先缓冲整片。';retry.hidden=false};
+ v.onerror=()=>{if(!dialog.open||token!==loadId)return;
+  if(useOriginal){unsupported.add(current);useOriginal=false;media(Math.max(at||0,v.currentTime||0),true);return}
+  endGuard();status('连接中断');msg.textContent='请点重试，也可先缓冲整片。';retry.hidden=false};
  v.src=fromDisk?cacheURL:url;
  v.preload='auto';status(fromDisk?'已完整缓冲':'载入中');
- if(play){const p=v.play();if(p&&p.catch)p.catch(e=>{if(token!==loadId||e.name==='AbortError')return;if(e.name==='NotAllowedError'){status('已就绪');msg.textContent='点播放器内的播放键观看。'}else{status('暂未播放');retry.hidden=false}})}
- else status('点播放继续');
+ const start=()=>{const p=v.play();if(p&&p.catch)p.catch(e=>{if(token!==loadId||e.name==='AbortError')return;if(e.name==='NotAllowedError'){status('已就绪');msg.textContent='点播放器内的播放键观看。'}else{status('暂未播放');retry.hidden=false}})}
+ if(play){
+   if(current==='journey'&&!useOriginal&&!fromDisk&&!at){v.load();startGuard(token,start)}
+   else start();
+ }else status('点播放继续');
 }
 retry.onclick=()=>{media(v.currentTime||cacheStart||0,true)};
 cache.onclick=async()=>{
@@ -501,7 +532,9 @@ cache.onclick=async()=>{
  const req=new XMLHttpRequest();pending=req;status('整片缓冲');line.value=0;cache.textContent='取消缓冲';clock.textContent='0%';
  msg.textContent='正在缓冲原尺寸影片，完成后会从这里继续播放。';req.open('GET',url);req.responseType='blob';req.timeout=150000;
  req.onprogress=e=>{if(token!==loadId)return;if(e.lengthComputable){line.value=e.loaded/e.total;clock.textContent=Math.floor(100*line.value)+'%'}else clock.textContent=Math.round(e.loaded/1024)+' KB'};
- const failed=()=>{if(token!==loadId)return;pending=null;cache.textContent='先缓冲整片';status('缓冲失败');msg.textContent='请重试，或切换网络后再试。';retry.hidden=false};
+ const failed=()=>{if(token!==loadId)return;pending=null;
+  if(useOriginal){unsupported.add(current);useOriginal=false;media(cacheStart,true);return}
+  cache.textContent='先缓冲整片';status('缓冲失败');msg.textContent='请重试，或切换网络后再试。';retry.hidden=false};
  req.onerror=failed;req.ontimeout=failed;req.onload=()=>{
  if(token!==loadId)return;if(req.status!==200||!req.response||!req.response.size){failed();return}
  pending=null;cacheURL=URL.createObjectURL(req.response);cache.textContent='已完整缓冲';cache.disabled=true;
@@ -511,7 +544,7 @@ cache.onclick=async()=>{
 const lazyImgs=document.querySelectorAll('img[data-onview]');function loadImg(el){if(el.dataset.onview){el.src=el.dataset.onview.endsWith('/wedding.webp')?artFirst:el.dataset.onview;delete el.dataset.onview}}
 if('IntersectionObserver' in window){const observer=new IntersectionObserver(entries=>{for(const e of entries)if(e.isIntersecting){loadImg(e.target);observer.unobserve(e.target)}},{rootMargin:'0px'});lazyImgs.forEach(el=>observer.observe(el))}else lazyImgs.forEach(loadImg);
 document.querySelectorAll('[data-film]').forEach(b=>b.onclick=()=>{
- current=b.dataset.film;cacheStart=0;$('hm-fname').textContent=clips[current][0];credit.textContent='';
+ current=b.dataset.film;useOriginal=canUseOriginal(current);cacheStart=0;$('hm-fname').textContent=clips[current][0];credit.textContent='';
  if(!dialog.showModal){location.href=pathFor();return}
  dialog.showModal();media(0,true)
 });
@@ -556,7 +589,7 @@ if(form){
  if(location.search.includes('booking=banquet'))try{const yard=new URLSearchParams(location.search).get('yard')==='1',key=yard?'hmhYard':'hmhPlan';const data=JSON.parse(sessionStorage.getItem(key));sessionStorage.removeItem(key);if(data&&Date.now()-data.at<90000){if(yard)data.index=2;fill(data);if(yard)form.elements.occasion.value=''}}catch{}
  document.querySelector('.hm-head a[href="#contacts"]').onclick=()=>{if($('page-home').hidden)document.querySelector('.nav [data-tab=home]').click()};
 }
-})({"wedding":["喜宴 · 此生相逢","01:08","从古装到白纱，让新人担任开席电影的主角。"],"birthday":["寿宴 · 福满堂","00:22","让寿星出现在大屏上，配上晚辈最想说的祝福。"],"journey":["上门宴 · 出发","00:15","从八角公社食堂装车出发，看看开席前的准备。"],"table":["同桌吃一顿饭","00:15","一桌熟悉的饭菜，留住相伴的回忆。"],"return":["推开那扇门","00:15","门开了，再给想念的人一个拥抱。"],"sky":["云下相见","00:10","在想象中的旷野里，重新牵起长辈的手。"]},"/jingmen-ai-shangmenyan/films/","/chonglou-ai-tools/hemahao/","/chonglou-ai-tools/hemahao/?booking=banquet");</script><aside id="hm-update" hidden style="position:fixed;bottom:calc(96px + env(safe-area-inset-bottom));margin-inline:auto;left:10px;right:10px;max-width:370px;border-radius:12px;box-shadow:0 4px 18px #0003;padding:14px 18px;background:#123e34;color:white;z-index:5000;text-align:center;font-size:15px"><a style="color:#fff1ca;text-decoration:underline" id="hm-fresh" href="?v=jm1212b#screening">影片已更新，点这里看新展厅 ↗</a></aside>
+})({"wedding":["喜宴 · 此生相逢","01:08","从古装到白纱，让新人担任开席电影的主角。"],"birthday":["寿宴 · 福满堂","00:22","让寿星出现在大屏上，配上晚辈最想说的祝福。"],"journey":["上门宴 · 出发","00:15","从八角公社食堂装车出发，看看开席前的准备。"],"table":["同桌吃一顿饭","00:15","一桌熟悉的饭菜，留住相伴的回忆。"],"return":["推开那扇门","00:15","门开了，再给想念的人一个拥抱。"],"sky":["云下相见","00:10","在想象中的旷野里，重新牵起长辈的手。"]},"/jingmen-ai-shangmenyan/films/","/chonglou-ai-tools/hemahao/","/chonglou-ai-tools/hemahao/?booking=banquet");</script><aside id="hm-update" hidden style="position:fixed;bottom:calc(96px + env(safe-area-inset-bottom));margin-inline:auto;left:10px;right:10px;max-width:370px;border-radius:12px;box-shadow:0 4px 18px #0003;padding:14px 18px;background:#123e34;color:white;z-index:5000;text-align:center;font-size:15px"><a style="color:#fff1ca;text-decoration:underline" id="hm-fresh" href="?v=jm1212c#screening">影片已更新，点这里看新展厅 ↗</a></aside>
 <script>
 (function(){
  const version=document.querySelector('meta[name="hmh-release"]').content;
